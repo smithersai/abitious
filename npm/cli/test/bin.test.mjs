@@ -97,11 +97,14 @@ test(
   'execs the resolved abi and forwards argv + a numeric exit code',
   unixOnly,
   () => {
-    // A fake `abi` that echoes its argv and exits 7; bin.cjs must forward both.
-    const root = makeSandbox({ bin: '#!/bin/sh\necho "args:$*"\nexit 7\n' })
-    const r = runBin(root, ['inspect', 'x.node'])
+    // NUL delimiters expose lost empty arguments and accidental word splitting.
+    const root = makeSandbox({
+      bin: '#!/bin/sh\nprintf "%s\\0" "$@"\nexit 7\n',
+    })
+    const args = ['inspect', 'two words.node', '--', '*.node', '', 'café', '']
+    const r = runBin(root, args)
     assert.equal(r.status, 7, `exit code forwarded; stderr=${r.stderr}`)
-    assert.match(r.stdout, /args:inspect x\.node/)
+    assert.equal(r.stdout, `${args.join('\0')}\0`)
   },
 )
 
