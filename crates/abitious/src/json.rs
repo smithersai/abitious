@@ -219,6 +219,7 @@ impl Parser<'_> {
                         _ => return Err(self.err("invalid escape sequence")),
                     }
                 }
+                0x00..=0x1f => return Err(self.err("unescaped control character in string")),
                 _ => {
                     // Copy one UTF-8 scalar. cargo emits raw UTF-8 in strings; walk the
                     // continuation bytes so multi-byte characters survive intact.
@@ -386,6 +387,24 @@ mod tests {
     fn parses_empty_containers() {
         assert_eq!(parse("{}").unwrap(), Json::Object(vec![]));
         assert_eq!(parse("[]").unwrap(), Json::Array(vec![]));
+    }
+
+    #[test]
+    fn string_controls_require_escaping_in_keys_and_values() {
+        for byte in 0u8..=0x1f {
+            let control = char::from(byte);
+            let value = format!("\"é{control}Z\"");
+            let key = format!("{{\"é{control}Z\":0}}");
+            assert_eq!(parse(&value).unwrap_err().at, "\"é".len());
+            assert_eq!(parse(&key).unwrap_err().at, "{\"é".len());
+
+            let escaped = format!("\"é\\u{byte:04x}Z\"");
+            assert_eq!(
+                parse(&escaped).unwrap(),
+                Json::String(format!("é{control}Z"))
+            );
+        }
+        assert_eq!(parse("\"é Z\"").unwrap().as_str(), Some("é Z"));
     }
 
     #[test]
