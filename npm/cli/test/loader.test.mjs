@@ -54,7 +54,7 @@ test('hostTriple maps each host to its @abitious/<triple>', () => {
   )
 })
 
-test('every hostTriple output is a supported target (source-of-truth coverage)', () => {
+test('every supported target has exactly one representative host mapping', () => {
   assert.equal(SUPPORTED.length, 8)
   const hosts = [
     { platform: 'darwin', arch: 'arm64' },
@@ -66,11 +66,9 @@ test('every hostTriple output is a supported target (source-of-truth coverage)',
     { platform: 'linux', arch: 'x64', report: MUSL },
     { platform: 'linux', arch: 'arm64', report: MUSL },
   ]
-  const triples = new Set(SUPPORTED.map(t => t.triple))
-  for (let i = 0, { length } = hosts; i < length; i += 1) {
-    const host = hosts[i]
-    assert.ok(triples.has(hostTriple(host)), `unsupported: ${hostTriple(host)}`)
-  }
+  const mapped = hosts.map(host => hostTriple(host)).sort()
+  assert.deepEqual(mapped, SUPPORTED.map(target => target.triple).sort())
+  assert.equal(new Set(mapped).size, mapped.length)
 })
 
 test('resolvePlatform returns the stub + bin paths from the resolved package dir', () => {

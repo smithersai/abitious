@@ -272,18 +272,38 @@ impl Parser<'_> {
         Ok(value)
     }
 
+    fn digits(&mut self) -> Result<(), ParseError> {
+        if !matches!(self.peek(), Some(b'0'..=b'9')) {
+            return Err(self.err("expected a digit"));
+        }
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+        }
+        Ok(())
+    }
+
     fn parse_number(&mut self) -> Result<Json, ParseError> {
         let start = self.pos;
         if self.peek() == Some(b'-') {
             self.pos += 1;
         }
-        while let Some(b) = self.peek() {
-            // The full JSON number grammar's byte set: digits, sign, decimal point, exponent.
-            if b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-') {
+        // A leading zero completes the integer part. Any subsequent digit
+        // will be rejected by the enclosing value or container parser.
+        if self.peek() == Some(b'0') {
+            self.pos += 1;
+        } else {
+            self.digits()?;
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            self.digits()?;
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
-            } else {
-                break;
             }
+            self.digits()?;
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| self.err("bad number"))?;
@@ -445,13 +465,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_number_that_lexes_but_does_not_parse() {
-        // The number scanner accepts the JSON-number byte set greedily, so these all lex into a
-        // digit/sign/dot/exp run yet fail `str::parse::<f64>()` — driving the `malformed number`
-        // map_err arm rather than any earlier structural guard.
-        assert!(parse("-").is_err()); // a lone sign
-        assert!(parse("1.2.3").is_err()); // two decimal points
-        assert!(parse("9e").is_err()); // exponent with no digits
+    fn enforces_json_number_grammar() {
+        for invalid in [
+            "-", "1.2.3", "9e", "01", "-01", "1.", "-.1", "1.e2", "+1", "1e+",
+        ] {
+            assert!(parse(invalid).is_err(), "accepted {invalid:?}");
+        }
+        for valid in ["0", "-0", "1.0", "-0.5", "1e2", "1E+2", "-12.34e-5"] {
+            assert_eq!(parse(valid).unwrap(), Json::Number(valid.parse().unwrap()));
+        }
     }
 
     #[test]
