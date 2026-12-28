@@ -132,7 +132,10 @@ mod tests {
         assert!(err.contains("cannot write usage to stdout"), "{err}");
 
         let err = write_output(&mut full, "build receipt", "{}").unwrap_err();
-        assert!(err.contains("cannot write build receipt to stdout"), "{err}");
+        assert!(
+            err.contains("cannot write build receipt to stdout"),
+            "{err}"
+        );
         assert!(err.contains("Saw:") && err.contains("Fix:"), "{err}");
     }
 
