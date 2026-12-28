@@ -64,3 +64,7 @@ proptest = "1"
 # runtime dependency on unix, so the probe adds nothing to the tree.
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }
+
+[[bench]]
+name = "pressed_data"
+harness = false
