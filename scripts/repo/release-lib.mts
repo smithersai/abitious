@@ -25,32 +25,26 @@ export function resolveRelease(current: string, arg: string): Resolution {
   return { version: current, mode: 'as-committed' }
 }
 
+// Stop at the next table header, not an array or a bracket in a comment.
+const WORKSPACE_VERSION =
+  /^(?<prefix>[ \t]*\[workspace\.package\][ \t]*(?:#.*)?\r?\n(?:(?![ \t]*\[)[^\n]*\n)*?[ \t]*version[ \t]*=[ \t]*")(?<version>[^"\r\n]+)"/m
+
 // Read `[workspace.package] version` from a workspace Cargo.toml.
 export function workspaceVersion(cargoToml: string): string | undefined {
-  return cargoToml.match(
-    /\[workspace\.package\][^[]*?\nversion\s*=\s*"(?<version>[^"]+)"/,
-  )?.groups?.['version']
+  return cargoToml.match(WORKSPACE_VERSION)?.groups?.['version']
 }
 
 // Rewrite the workspace version and every internal `path = "crates/…", version =
 // "…"` pin to `version`. External dep versions (no `path = "crates/"`) are left
 // untouched.
 export function bumpWorkspaceCargo(cargoToml: string, version: string): string {
-  return cargoToml
-    .replace(
-      // (1) the `[workspace.package]` header plus everything up to its
-      // `version = "` key (captured to re-emit), (2) the old version between
-      // the quotes (replaced), (3) the closing quote (captured).
-      /(\[workspace\.package\][^[]*?\nversion\s*=\s*")[^"]+(")/,
-      `$1${version}$2`,
-    )
-    .replace(
-      // (1) an internal dep pin `path = "crates/…", version = "` (captured),
-      // (2) the old version between the quotes (replaced), (3) the closing
-      // quote (captured).
-      /(path = "crates\/[^"]+", version = ")[^"]+(")/g,
-      `$1${version}$2`,
-    )
+  return cargoToml.replace(WORKSPACE_VERSION, `$<prefix>${version}"`).replace(
+    // (1) an internal dep pin `path = "crates/…", version = "` (captured),
+    // (2) the old version between the quotes (replaced), (3) the closing
+    // quote (captured).
+    /(path = "crates\/[^"]+", version = ")[^"]+(")/g,
+    `$1${version}$2`,
+  )
 }
 
 // Set an npm manifest's version and any `scope`-prefixed optionalDependencies to
