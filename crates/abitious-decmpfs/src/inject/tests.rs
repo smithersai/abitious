@@ -414,3 +414,97 @@ fn inject_pe_rejects_malformed_headers() {
         .to_string()
         .contains("no PE header slack"));
 }
+
+#[test]
+fn inject_elf_rejects_offsets_that_overflow() {
+    let str_hdr = 80 + 64; // section header [1] = .shstrtab
+    for (at, message) in [
+        (40, "section header table out of range"), // e_shoff
+        (str_hdr + 24, ".shstrtab out of range"),  // sh_offset
+        (str_hdr + 32, ".shstrtab out of range"),  // sh_size
+    ] {
+        let mut elf = minimal_elf64();
+        put_u64(&mut elf, at, u64::MAX);
+        let err = inject_elf(&elf, b"x").unwrap_err();
+        assert!(err.to_string().contains(message), "offset {at}: {err}");
+    }
+}
+
+#[test]
+fn inject_pe_rejects_a_file_alignment_the_format_does_not_allow() {
+    // The raw data is padded to FileAlignment, so 2 GiB here once meant a 2 GiB output.
+    let file_align = 0x40 + 4 + 20 + 36;
+    for value in [0x8000_0000, 0x2_0000, 0x300] {
+        let mut pe = minimal_pe();
+        put_u32(&mut pe, file_align, value);
+        let err = inject_pe(&pe, b"x").unwrap_err();
+        assert!(
+            err.to_string().contains("FileAlignment"),
+            "{value:#x}: {err}"
+        );
+    }
+    let mut pe = minimal_pe();
+    put_u32(&mut pe, file_align, MAX_PE_FILE_ALIGNMENT as u32);
+    assert!(inject_pe(&pe, b"x").is_ok());
+}
+
+#[test]
+fn inject_pe_rejects_a_section_table_past_the_end_of_the_file() {
+    // No sections, so nothing else reads the table; SizeOfHeaders claims room the file lacks.
+    let coff = 0x40 + 4;
+    let mut pe = minimal_pe();
+    put_u16(&mut pe, coff + 2, 0); // NumberOfSections
+    put_u16(&mut pe, coff + 16, u16::MAX); // SizeOfOptionalHeader
+    put_u32(&mut pe, coff + 20 + 60, u32::MAX); // SizeOfHeaders
+    let err = inject_pe(&pe, b"x").unwrap_err();
+    assert!(err.to_string().contains("no PE header slack"), "{err}");
+}
+
+#[test]
+fn splice_macho_rejects_header_values_that_overflow() {
+    const LINKEDIT_FILEOFF: usize = 0x2000;
+    let text = MACH_HEADER_64_SIZE;
+    let le = text + SEGMENT_COMMAND_64_SIZE + SECTION_64_SIZE;
+    let symtab = le + SEGMENT_COMMAND_64_SIZE;
+    let sig = symtab + 24;
+    let mut stub = vec![0u8; LINKEDIT_FILEOFF + 64];
+    put_u32(&mut stub, 0, MH_MAGIC_64);
+    put_u32(&mut stub, 16, 4); // ncmds
+    put_u32(&mut stub, 20, (sig + 16 - text) as u32); // sizeofcmds
+    put_u32(&mut stub, text, LC_SEGMENT_64);
+    put_u32(&mut stub, text + 4, (le - text) as u32);
+    put_u32(&mut stub, text + 64, 1); // nsects
+    put_u32(&mut stub, text + SEGMENT_COMMAND_64_SIZE + 48, 0x1000); // section offset
+    put_u32(&mut stub, le, LC_SEGMENT_64);
+    put_u32(&mut stub, le + 4, SEGMENT_COMMAND_64_SIZE as u32);
+    stub[le + 8..le + 18].copy_from_slice(b"__LINKEDIT");
+    put_u64(&mut stub, le + 40, LINKEDIT_FILEOFF as u64);
+    put_u32(&mut stub, symtab, LC_SYMTAB);
+    put_u32(&mut stub, symtab + 4, 24);
+    put_u32(&mut stub, sig, LC_CODE_SIGNATURE);
+    put_u32(&mut stub, sig + 4, 16);
+    put_u32(&mut stub, sig + 8, (LINKEDIT_FILEOFF + 32) as u32); // dataoff
+    assert!(splice_macho_segment(&stub, b"body").is_ok());
+
+    let cases: [(usize, &[u8], &str); 3] = [
+        (20, &[0xff; 4], "sizeofcmds overflows"),
+        (le + 24, &[0xff; 8], "vmaddr overflows"),
+        (symtab + 8, &[0xff; 4], "linkedit offset"),
+    ];
+    for (at, bytes, message) in cases {
+        let mut bad = stub.clone();
+        bad[at..at + bytes.len()].copy_from_slice(bytes);
+        let err = splice_macho_segment(&bad, b"body").unwrap_err();
+        assert!(err.to_string().contains(message), "offset {at}: {err}");
+    }
+
+    // A signature command larger than the whole recorded command area.
+    let mut bad = stub.clone();
+    put_u32(&mut bad, 20, 0); // sizeofcmds
+    put_u32(&mut bad, sig + 4, 0x200); // LC_CODE_SIGNATURE cmdsize
+    let err = splice_macho_segment(&bad, b"body").unwrap_err();
+    assert!(
+        err.to_string().contains("smaller than LC_CODE_SIGNATURE"),
+        "{err}"
+    );
+}

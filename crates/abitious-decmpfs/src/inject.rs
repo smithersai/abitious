@@ -45,6 +45,9 @@ const SEGMENT_COMMAND_64_SIZE: usize = 72;
 const SECTION_64_SIZE: usize = 80;
 const NEW_LC_SIZE: usize = SEGMENT_COMMAND_64_SIZE + SECTION_64_SIZE; // 152
 
+/// The largest `FileAlignment` the PE format allows.
+const MAX_PE_FILE_ALIGNMENT: usize = 0x1_0000;
+
 /// `VM_PROT_READ` only. An injected segment MUST be read-only: RWX (0x07) makes
 /// dyld refuse to mmap the bundle on dlopen (EACCES) even with a valid signature.
 const VM_PROT_READ: u32 = 0x01;
@@ -106,28 +109,23 @@ fn malformed(msg: impl Into<String>) -> InjectError {
     InjectError::Malformed(msg.into())
 }
 
-fn u16_le(bytes: &[u8], off: usize) -> Result<u16, InjectError> {
-    bytes
-        .get(off..off + 2)
+fn bytes_at<const N: usize>(bytes: &[u8], off: usize) -> Result<[u8; N], InjectError> {
+    off.checked_add(N)
+        .and_then(|end| bytes.get(off..end))
         .and_then(|s| s.try_into().ok())
-        .map(u16::from_le_bytes)
-        .ok_or_else(|| malformed(format!("truncated u16 at offset {off}")))
+        .ok_or_else(|| malformed(format!("truncated u{} at offset {off}", N * 8)))
+}
+
+fn u16_le(bytes: &[u8], off: usize) -> Result<u16, InjectError> {
+    bytes_at(bytes, off).map(u16::from_le_bytes)
 }
 
 fn u32_le(bytes: &[u8], off: usize) -> Result<u32, InjectError> {
-    bytes
-        .get(off..off + 4)
-        .and_then(|s| s.try_into().ok())
-        .map(u32::from_le_bytes)
-        .ok_or_else(|| malformed(format!("truncated u32 at offset {off}")))
+    bytes_at(bytes, off).map(u32::from_le_bytes)
 }
 
 fn u64_le(bytes: &[u8], off: usize) -> Result<u64, InjectError> {
-    bytes
-        .get(off..off + 8)
-        .and_then(|s| s.try_into().ok())
-        .map(u64::from_le_bytes)
-        .ok_or_else(|| malformed(format!("truncated u64 at offset {off}")))
+    bytes_at(bytes, off).map(u64::from_le_bytes)
 }
 
 fn put_u16(bytes: &mut [u8], off: usize, value: u16) {
@@ -442,8 +440,10 @@ fn splice_macho_segment(stub: &[u8], section_body: &[u8]) -> Result<Vec<u8>, Inj
     //    down by the code-signature command.)
     let ncmds = u32_le(&out, 16)?;
     put_u32(&mut out, 16, ncmds + 1);
-    let sizeofcmds = u32_le(&out, 20)?;
-    put_u32(&mut out, 20, sizeofcmds + NEW_LC_SIZE as u32);
+    let sizeofcmds = u32_le(&out, 20)?
+        .checked_add(NEW_LC_SIZE as u32)
+        .ok_or_else(|| malformed("sizeofcmds overflows"))?;
+    put_u32(&mut out, 20, sizeofcmds);
 
     // 4. Shift __LINKEDIT's own fileoff + vmaddr by DELTA (its LC now sits at
     //    linkedit_lc_off + NEW_LC, after the new segment command). When the old
@@ -453,8 +453,10 @@ fn splice_macho_segment(stub: &[u8], section_body: &[u8]) -> Result<Vec<u8>, Inj
     let le_lc = layout.linkedit_lc_off + NEW_LC_SIZE;
     let le_fileoff = u64_le(&out, le_lc + 40)?;
     put_u64(&mut out, le_lc + 40, le_fileoff + delta);
-    let le_vmaddr = u64_le(&out, le_lc + 24)?;
-    put_u64(&mut out, le_lc + 24, le_vmaddr + delta);
+    let le_vmaddr = u64_le(&out, le_lc + 24)?
+        .checked_add(delta)
+        .ok_or_else(|| malformed("__LINKEDIT vmaddr overflows"))?;
+    put_u64(&mut out, le_lc + 24, le_vmaddr);
     if let Some(sig) = &layout.code_sig {
         let remaining = sig.dataoff - layout.linkedit_fileoff;
         put_u64(&mut out, le_lc + 48, remaining); // filesize
@@ -473,7 +475,11 @@ fn splice_macho_segment(stub: &[u8], section_body: &[u8]) -> Result<Vec<u8>, Inj
         };
         let current = u32_le(&out, at)?;
         if current != 0 {
-            put_u32(&mut out, at, current + delta as u32);
+            let moved = u32::try_from(delta)
+                .ok()
+                .and_then(|delta| current.checked_add(delta))
+                .ok_or_else(|| malformed(format!("linkedit offset at {at} overflows")))?;
+            put_u32(&mut out, at, moved);
         }
     }
 
@@ -487,8 +493,10 @@ fn splice_macho_segment(stub: &[u8], section_body: &[u8]) -> Result<Vec<u8>, Inj
         let sig_cmdsize = u32_le(&out, sig_lc + 4)? as usize;
         let ncmds = u32_le(&out, 16)?;
         put_u32(&mut out, 16, ncmds - 1);
-        let sizeofcmds = u32_le(&out, 20)?;
-        put_u32(&mut out, 20, sizeofcmds - sig_cmdsize as u32);
+        let sizeofcmds = u32_le(&out, 20)?
+            .checked_sub(sig_cmdsize as u32)
+            .ok_or_else(|| malformed("sizeofcmds is smaller than LC_CODE_SIGNATURE"))?;
+        put_u32(&mut out, 20, sizeofcmds);
         for b in out.iter_mut().skip(sig_lc).take(sig_cmdsize) {
             *b = 0;
         }
@@ -526,16 +534,18 @@ pub fn inject_elf(binary: &[u8], section: &[u8]) -> Result<Vec<u8>, InjectError>
     if shnum == 0 || shstrndx >= shnum {
         return Err(malformed("ELF has no usable section header table"));
     }
-    let old_sht = stub
-        .get(shoff..shoff + shnum * 64)
+    let old_sht = shoff
+        .checked_add(shnum * 64)
+        .and_then(|end| stub.get(shoff..end))
         .ok_or_else(|| malformed("section header table out of range"))?
         .to_vec();
     // The existing .shstrtab (named by e_shstrndx).
     let str_hdr = shoff + shstrndx * 64;
     let strtab_off = u64_le(stub, str_hdr + 24)? as usize;
     let strtab_size = u64_le(stub, str_hdr + 32)? as usize;
-    let old_strtab = stub
-        .get(strtab_off..strtab_off + strtab_size)
+    let old_strtab = strtab_off
+        .checked_add(strtab_size)
+        .and_then(|end| stub.get(strtab_off..end))
         .ok_or_else(|| malformed(".shstrtab out of range"))?
         .to_vec();
 
@@ -595,10 +605,17 @@ pub fn inject_pe(binary: &[u8], section: &[u8]) -> Result<Vec<u8>, InjectError> 
     if section_align == 0 || file_align == 0 {
         return Err(malformed("zero PE Section/FileAlignment"));
     }
+    // The raw data is padded to FileAlignment, so an unchecked value lets a tiny file
+    // request gigabytes. The PE format allows powers of two up to 64 KiB.
+    if !file_align.is_power_of_two() || file_align > MAX_PE_FILE_ALIGNMENT {
+        return Err(malformed(format!(
+            "unsupported PE FileAlignment {file_align}"
+        )));
+    }
     let size_of_headers = u32_le(stub, opt_off + 60)? as usize;
     let sect_table = opt_off + opt_size;
     let new_hdr = sect_table + num_sections * 40;
-    if new_hdr + 40 > size_of_headers {
+    if new_hdr + 40 > size_of_headers.min(stub.len()) {
         return Err(malformed(
             "no PE header slack for a new section header (needs SizeOfHeaders room)",
         ));

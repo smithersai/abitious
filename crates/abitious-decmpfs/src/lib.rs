@@ -513,21 +513,21 @@ pub fn pressed_data_cache_key(section: &[u8]) -> Option<[u8; CACHE_KEY_LEN]> {
 }
 
 fn read_u64_le(buf: &[u8], at: usize) -> Option<u64> {
-    let bytes = buf.get(at..at + 8)?;
+    let bytes = buf.get(at..at.checked_add(8)?)?;
     let mut arr = [0u8; 8];
     arr.copy_from_slice(bytes);
     Some(u64::from_le_bytes(arr))
 }
 
 fn read_u32_le(buf: &[u8], at: usize) -> Option<u32> {
-    let bytes = buf.get(at..at + 4)?;
+    let bytes = buf.get(at..at.checked_add(4)?)?;
     let mut arr = [0u8; 4];
     arr.copy_from_slice(bytes);
     Some(u32::from_le_bytes(arr))
 }
 
 fn read_u16_le(buf: &[u8], at: usize) -> Option<u16> {
-    let bytes = buf.get(at..at + 2)?;
+    let bytes = buf.get(at..at.checked_add(2)?)?;
     Some(u16::from_le_bytes([bytes[0], bytes[1]]))
 }
 
@@ -594,14 +594,16 @@ fn find_elf(content: &[u8]) -> Option<&[u8]> {
     if e_shentsize < 64 || e_shnum == 0 || e_shstrndx >= e_shnum {
         return None;
     }
+    // The whole table must lie inside the file, so no header offset below can overflow.
+    content.get(e_shoff..e_shoff.checked_add(e_shnum.checked_mul(e_shentsize)?)?)?;
     // String-table section header → its (offset, size).
-    let strtab_hdr = e_shoff.checked_add(e_shstrndx.checked_mul(e_shentsize)?)?;
+    let strtab_hdr = e_shoff + e_shstrndx * e_shentsize;
     let strtab_off = read_u64_le(content, strtab_hdr + 24)? as usize;
     let strtab_size = read_u64_le(content, strtab_hdr + 32)? as usize;
     let strtab = content.get(strtab_off..strtab_off.checked_add(strtab_size)?)?;
 
     for i in 0..e_shnum {
-        let shdr = e_shoff.checked_add(i.checked_mul(e_shentsize)?)?;
+        let shdr = e_shoff + i * e_shentsize;
         let sh_name = read_u32_le(content, shdr)? as usize;
         if cstr_at(strtab, sh_name) == Some(b".PRESSED_DATA".as_slice()) {
             let sh_offset = read_u64_le(content, shdr + 24)? as usize;
