@@ -43,6 +43,19 @@ abitious-decmpfs = { path = "crates/abitious-decmpfs", version = "0.1.0" }
 windows-sys = { version = "0.59", features = ["x"] }
 `
 
+void test('workspaceVersion: arrays and comments do not end the package table', () => {
+  const input =
+    '[workspace.package] # root\r\nauthors = ["Example"]\r\n  version = "1.0.0" # keep\r\n'
+  assert.equal(workspaceVersion(input), '1.0.0')
+  assert.equal(
+    bumpWorkspaceCargo(input, '1.2.0'),
+    input.replace('1.0.0', '1.2.0'),
+  )
+  const other = '[workspace.package]\n[package]\nversion = "2.0.0"'
+  assert.equal(workspaceVersion(other), undefined)
+  assert.equal(bumpWorkspaceCargo(other, '1.2.0'), other)
+})
+
 void test('workspaceVersion reads [workspace.package] version', () => {
   assert.equal(workspaceVersion(CARGO), '0.1.0')
   assert.equal(workspaceVersion('[workspace]\nmembers = []\n'), undefined)

@@ -767,6 +767,13 @@ fn find_elf_rejects_offsets_that_overflow_or_slice_out_of_bounds() {
     bin[62..64].copy_from_slice(&1u16.to_le_bytes()); // e_shstrndx = 1 (< e_shnum = 2)
     assert!(unwrap_if_hybrid(&bin).is_none());
 
+    // (a2) e_shoff at the top of the range with e_shstrndx = 0: the string-table header
+    //      offset itself does not overflow, but reading its fields does.
+    let mut bin = synth_elf_hybrid(&[0x66u8; 64]);
+    bin[40..48].copy_from_slice(&u64::MAX.to_le_bytes()); // e_shoff = usize::MAX
+    bin[62..64].copy_from_slice(&0u16.to_le_bytes()); // e_shstrndx = 0
+    assert!(unwrap_if_hybrid(&bin).is_none());
+
     // (b) string-table (offset, size) whose offset + size overflows.
     let mut bin = synth_elf_hybrid(&[0x66u8; 64]);
     bin[strtab_hdr + 24..strtab_hdr + 32].copy_from_slice(&u64::MAX.to_le_bytes()); // strtab_off
