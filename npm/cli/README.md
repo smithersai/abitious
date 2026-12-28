@@ -18,10 +18,10 @@ is installed automatically as an optional dependency for your OS / CPU / libc.
 ## Use
 
 ```sh
-abi build --compress          # build the host cdylib and wrap it into a hybrid .node
+npm exec -- abi build --compress
 ```
 
-With `@abitious/cli` installed, `abi build --compress` auto-resolves the stub from the
+This builds the host cdylib and wraps it in a hybrid `.node` file. The CLI resolves the stub from the
 installed platform package — no `--stub` needed (pass `--stub <path>` to override).
 
 ## Programmatic
