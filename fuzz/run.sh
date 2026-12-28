@@ -18,7 +18,10 @@ FUZZ_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DICT="$FUZZ_DIR/fuzz.dict"
 DURATION="${2:-600}"
 FUZZ_TOOLCHAIN="${FUZZ_TOOLCHAIN:-nightly}"
-FUZZ_TARGET_TRIPLE="${FUZZ_TARGET_TRIPLE:-}"
+# Default to the toolchain's own host. cargo-fuzz otherwise builds for the target
+# it was compiled for, and its Linux release is a musl binary: that target is not
+# installed, and AddressSanitizer needs the glibc one.
+FUZZ_TARGET_TRIPLE="${FUZZ_TARGET_TRIPLE:-$(rustup run "$FUZZ_TOOLCHAIN" rustc -vV | sed -n 's/^host: //p')}"
 
 # Per-target libFuzzer flags, calibrated for the ASan + coverage instrumentation
 # cargo-fuzz builds with:
@@ -52,19 +55,10 @@ run_fuzz() {
 run_one() {
   local t="$1"
   echo "===== fuzz: $t (max_total_time=${DURATION}s) ====="
-  # `--target <triple>` only when FUZZ_TARGET_TRIPLE is set (default: host target).
-  # Passed positionally rather than via an array so this stays bash-3.2 safe under
-  # `set -u` (empty-array expansion is an unbound-variable error on macOS bash).
   # shellcheck disable=SC2046
-  if [ -n "$FUZZ_TARGET_TRIPLE" ]; then
-    run_fuzz run --target "$FUZZ_TARGET_TRIPLE" "$t" -- \
-      -max_total_time="$DURATION" -dict="$DICT" -print_final_stats=1 \
-      $(target_flags "$t")
-  else
-    run_fuzz run "$t" -- \
-      -max_total_time="$DURATION" -dict="$DICT" -print_final_stats=1 \
-      $(target_flags "$t")
-  fi
+  run_fuzz run --target "$FUZZ_TARGET_TRIPLE" "$t" -- \
+    -max_total_time="$DURATION" -dict="$DICT" -print_final_stats=1 \
+    $(target_flags "$t")
 }
 
 case "${1:-all}" in
