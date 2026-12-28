@@ -6,6 +6,7 @@ version = 4
 name = "abitious-decmpfs"
 version = "0.1.0"
 dependencies = [
+ "decmpfs",
  "libc",
  "sha2",
  "windows-sys",
@@ -74,6 +75,16 @@ checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
 dependencies = [
  "generic-array",
  "typenum",
+]
+
+[[package]]
+name = "decmpfs"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8763f3f79c0bcf8adbaae75fca4aaf45d86c72327d951edb03d3aa57ecd10eb"
+dependencies = [
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]
