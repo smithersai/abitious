@@ -62,18 +62,18 @@ fn run<W: Write>(
     cwd: &Path,
     out: &mut W,
 ) -> Result<(), String> {
-    match args::parse(argv)? {
-        Command::Help => {
-            let _ = writeln!(out, "usage: {}", args::USAGE);
-            Ok(())
-        }
-        Command::Build(build_args) => {
-            let receipt = build::run(&build_args, cwd)?;
-            let _ = writeln!(out, "{receipt}");
-            Ok(())
-        }
-        Command::Inspect(inspect_args) => inspect::run(&inspect_args),
-    }
+    let (kind, line) = match args::parse(argv)? {
+        Command::Help => ("usage", format!("usage: {}", args::USAGE)),
+        Command::Build(build_args) => ("build receipt", build::run(&build_args, cwd)?),
+        Command::Inspect(inspect_args) => return inspect::run(&inspect_args),
+    };
+    write_output(out, kind, &line)
+}
+
+fn write_output(out: &mut impl Write, kind: &str, line: &str) -> Result<(), String> {
+    writeln!(out, "{line}").map_err(|error| {
+        format!("abi: cannot write {kind} to stdout.\n  Saw: {error}\n  Fix: check the output destination.")
+    })
 }
 
 /// The process working directory, or — on the (in-process-unreachable) failure — a LOUD
@@ -122,6 +122,18 @@ mod tests {
             .contains("usage: abi build"));
         // Bare `abi` (no subcommand) also prints usage.
         assert!(run_capture(&[], &cwd).unwrap().contains("usage: abi build"));
+    }
+
+    #[test]
+    fn output_errors_identify_the_failed_write() {
+        // A zero-length slice cannot accept even the first byte.
+        let mut full: &mut [u8] = &mut [];
+        let err = run(argv(&["--help"]), &std::env::temp_dir(), &mut full).unwrap_err();
+        assert!(err.contains("cannot write usage to stdout"), "{err}");
+
+        let err = write_output(&mut full, "build receipt", "{}").unwrap_err();
+        assert!(err.contains("cannot write build receipt to stdout"), "{err}");
+        assert!(err.contains("Saw:") && err.contains("Fix:"), "{err}");
     }
 
     #[test]
